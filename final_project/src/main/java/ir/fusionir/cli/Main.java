@@ -4,16 +4,14 @@ import ir.fusionir.analysis.ResultAnalysis;
 import ir.fusionir.dataset.SciFactDatasetLoader;
 import ir.fusionir.evaluation.TopKEvaluator;
 import ir.fusionir.experiment.ExperimentRunner;
-import ir.fusionir.retrieval.Bm25Retrieval;
-import ir.fusionir.retrieval.HybridRetrieval;
-import ir.fusionir.retrieval.SemanticRetrieval;
-import ir.fusionir.retrieval.TfIdfRetrieval;
+import ir.fusionir.retrieval.RetrievalMethod.Id;
 
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -23,6 +21,7 @@ public final class Main {
               run --config <file> --out <run-directory>
               compare --run-dir <run-directory> --query-id <query-id>
               export --run-dir <run-directory>
+              run-method --config <file> --method <method-id> --round <n> --out <worker-directory>
               --help
             """;
 
@@ -39,19 +38,19 @@ public final class Main {
             return 0;
         }
 
+        var datasetLoader = new SciFactDatasetLoader();
         var evaluator = new TopKEvaluator();
-        var analysis = new ResultAnalysis(evaluator);
+        var analysis = new ResultAnalysis(datasetLoader, evaluator);
+        var runner = new ExperimentRunner(
+                datasetLoader,
+                List.of(Id.TF_IDF, Id.BM25, Id.SEMANTIC, Id.HYBRID),
+                ExperimentRunner.defaultMethodFactory(),
+                evaluator);
 
         try {
             switch (args[0]) {
                 case "run" -> {
                     var options = parseOptions(args, "--config", "--out");
-                    var bm25 = new Bm25Retrieval();
-                    var semantic = new SemanticRetrieval();
-                    var runner = new ExperimentRunner(
-                            new SciFactDatasetLoader(),
-                            List.of(new TfIdfRetrieval(), bm25, semantic, new HybridRetrieval(bm25, semantic)),
-                            evaluator);
                     var result = runner.run(Path.of(options.get("--config")));
                     analysis.save(result, Path.of(options.get("--out")));
                 }
@@ -62,6 +61,16 @@ public final class Main {
                 case "export" -> {
                     var options = parseOptions(args, "--run-dir");
                     analysis.export(Path.of(options.get("--run-dir")));
+                }
+                case "run-method" -> {
+                    var options = parseOptions(args, "--config", "--method", "--round", "--out");
+                    Id methodId = Id.valueOf(options.get("--method").strip().toUpperCase(Locale.ROOT));
+                    int round = Integer.parseInt(options.get("--round").strip());
+                    runner.runSingleMethod(
+                            Path.of(options.get("--config")),
+                            methodId,
+                            round,
+                            Path.of(options.get("--out")));
                 }
                 default -> throw new IllegalArgumentException("未知命令 " + args[0]);
             }

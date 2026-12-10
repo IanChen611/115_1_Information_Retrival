@@ -6,27 +6,31 @@ import ir.fusionir.retrieval.RetrievalMethod.QueryRanking;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /** Data retained from a single benchmark run for later analysis and export. */
 public record ExperimentResult(
-        Map<String, String> manifest,
+        RunManifest manifest,
         List<QueryRanking> rankings,
         List<LatencySample> latencySamples,
         List<MethodCost> methodCosts,
         EvaluationReport evaluation) {
 
     public ExperimentResult {
-        manifest = Map.copyOf(manifest);
+        Objects.requireNonNull(manifest, "manifest");
         rankings = List.copyOf(rankings);
         latencySamples = List.copyOf(latencySamples);
         methodCosts = List.copyOf(methodCosts);
+        Objects.requireNonNull(evaluation, "evaluation");
     }
 
     public record LatencySample(String queryId, Id method, int round, long elapsedNanos) {
     }
 
     public record MethodCost(
-            Id method, Map<String, Long> buildTimesNanos, Map<String, Long> artifactSizesBytes,
+            Id method,
+            Map<String, Long> buildTimesNanos,
+            Map<String, Long> artifactSizesBytes,
             long peakProcessMemoryBytes) {
         public MethodCost {
             buildTimesNanos = Map.copyOf(buildTimesNanos);
