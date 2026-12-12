@@ -100,6 +100,21 @@ public final class SciFactDatasetLoader implements DatasetLoader {
         return labelsByQuery;
     }
 
+    public static Map<String, Set<String>> loadQueryLabels(Path labelsFile, List<Dataset.Query> queries)
+            throws IOException {
+        Map<String, Set<String>> labels = loadQueryLabels(labelsFile);
+        Set<String> queryIds = new HashSet<>();
+        for (Dataset.Query query : queries) {
+            queryIds.add(query.id());
+        }
+        for (String labeledId : labels.keySet()) {
+            if (!queryIds.contains(labeledId)) {
+                throw new IOException("query_labels.tsv 的 ID 不屬於本次評估：" + labeledId);
+            }
+        }
+        return labels;
+    }
+
     private static List<Dataset.Document> loadCorpus(Path corpusFile) throws IOException {
         List<Dataset.Document> corpus = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();

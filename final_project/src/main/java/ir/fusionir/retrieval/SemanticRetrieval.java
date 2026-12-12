@@ -6,7 +6,9 @@ import ir.fusionir.experiment.ExperimentConfig;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
 
@@ -49,14 +51,20 @@ public final class SemanticRetrieval implements RetrievalMethod {
         Objects.requireNonNull(corpus, "corpus");
         Objects.requireNonNull(context, "context");
 
+        long initStartNanos = System.nanoTime();
         this.encoder = encoderFactory.create(context.config());
+        long initNanos = System.nanoTime() - initStartNanos;
         this.queryPrefix = context.config().queryPrefix();
         EmbeddingStore.LoadedEmbeddings loaded = embeddingStore.open(corpus, encoder, context);
         this.docIds = loaded.docIds();
         this.matrix = loaded.matrix();
         this.dimension = loaded.dimension();
         this.encoder.resetTruncatedCount();
-        return loaded.stats();
+
+        PreparationStats embeddingStats = loaded.stats();
+        Map<String, Long> times = new LinkedHashMap<>(embeddingStats.buildTimesNanos());
+        times.put("semantic_encoder_init", initNanos);
+        return new PreparationStats(times, embeddingStats.artifactSizesBytes(), embeddingStats.metadata());
     }
 
     @Override

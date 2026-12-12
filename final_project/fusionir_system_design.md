@@ -4,7 +4,7 @@
 
 **英文名稱**　FusionIR: Comparing Lexical, Semantic, and Hybrid Retrieval on BEIR SciFact
 
-**文件狀態**　研究設計與 Java 介面骨架
+**文件狀態**　研究設計與 Java Benchmark 執行規格
 
 ## 1. 研究目標與範圍
 
@@ -75,8 +75,10 @@ FusionIR 是以 Java 執行的資訊檢索比較實驗。針對同一批科學�
 ### 4.2 效率與成本
 
 - **暖機查詢。** 單機、CPU、單查詢依序執行。固定 JDK、JVM heap、ONNX 執行緒與相同程式版本。執行 5 輪，每輪輪替四種方法的執行順序。每個方法在獨立 JVM 預載其資產，以同一份固定的 train 查詢列表暖機，之後以 `System.nanoTime()` 量測全部 test Query。各方法各輪均使用同一份固定種子生成的 Query 順序。品質以第一輪的排名計算，其他輪次核對同一設定下排名一致。
+- **暖機資料檢查。** 先排除 ID 或正規化文字與評估查詢重疊的 train 查詢，再按 ID 字典序取指定筆數。啟用暖機時，缺少 `train.tsv` 或可用查詢數不足會停止實驗。以 `TRAIN` split 診斷時，將 `benchmark.warmup.queries` 設為 `0`，並將 `analysis.query.labels` 設空以停用 test split 的標籤。Manifest 保存 train Qrels 雜湊、被排除筆數與實際暖機 ID。
 - **計時邊界。** 從原始 Query 交給方法起，到取得完整 Top-100 排名為止。包含斷詞或 query embedding、候選評分與排序。Hybrid 每次循序執行 BM25、Semantic、RRF，三段均計入總延遲，禁用跨方法結果重用與查詢結果快取。資料與模型初始化、索引建置、Qrels 評估、分析、檔案匯出均在計時區間外。
 - **彙整。** 每筆記錄方法、Query ID、輪次與原始納秒；以毫秒輸出 pooled mean、p50、p95，另存逐 Query 五輪中位數。離線另記倒排索引建置、文件向量編碼與寫檔時間、模型／索引／向量檔案大小。以一致的 OS 量測方式記錄各方法暖機與測試期間的程序尖峰記憶體，涵蓋 native runtime，並標註取樣方式。Hybrid 的離線資產成本按 BM25 與 Semantic 所需資產各計一次。
+- **建置與載入。** `costs.tsv` 分列實際觀察到的首筆建置、資產載入及模型初始化耗時。讀取現成倒排索引的計時涵蓋開啟 IndexReader，語意模型的初始化另列。以全新的 `cache.dir` 執行時，額外保存各方法所需共用資產的實測建置成本，Hybrid 加總索引與文件向量各一次。若本次使用既有快取，未觀察到的建置項目與不完整的合計省略。程序尖峰記憶體涵蓋該程序實際進行的準備與查詢。
 
 ## 5. 查詢類型與案例分析
 
@@ -91,11 +93,13 @@ FusionIR 是以 Java 執行的資訊檢索比較實驗。針對同一批科學�
 
 每組列出 Query 數、四種方法的品質平均與查詢延遲，以及 Hybrid 相對兩個基線的 NDCG@10 平均差值。多標籤組可重疊，樣本少的組別以描述性結果呈現。詞彙重疊不足或同義改寫依查詢與 Qrels 文件對照解讀，作為後續失敗原因的判定依據。
 
+專案附帶的 `query_labels.tsv` 為探索性標註。兩個獨立 AI 標註流程只讀取 300 筆 test 查詢文字，完整標籤組合有 276 筆一致（92%）。對其餘 24 筆依表中規則覆核後固定標籤。標籤分布為專有術語或識別名 207 筆、定量條件 28 筆、否定或比較方向 213 筆、其餘 25 筆。分組效果應作描述性解讀，正式的人類標註一致性仍待驗證。數值屬於分子編號或疾病型別時依命名處理，只有明示數值條件才標記定量。
+
 每一組 Hybrid 對基線的比較，依逐 Query 的 NDCG@10 差值挑出最多 3 筆提升及 3 筆退步，同分依 Query ID。另挑出最多 3 筆四種方法均未命中 Top-10 的 Query。對每個案例並列前 10 筆結果及相關文件在四種方法的名次，追查相關文件是被融合移入／移出 Top-10、落在第 11–100 名，或兩路候選皆未涵蓋。檢視全文證據，記錄可觀察的失敗原因，例如詞彙不匹配、專名或數字錯配、語意方向混淆、截斷或融合降權。未標註文件若疑似相關，可記為 Qrels 覆蓋限制，原始評分依官方標註。
 
 ## 6. CLI、重現資料與報告產出
 
-在 `final_project/` 執行 `mvn package` 可產生 `target/fusionir.jar`。目前可用 `java -jar target/fusionir.jar --help` 查看命令。下列三個命令已接到對應的 Java 元件，研究流程尚待實作。
+在 `final_project/` 執行 `mvn package` 可產生 `target/fusionir.jar`。Windows 上完整實驗使用 Eclipse Temurin 17 驗證，舊版 Oracle JDK 隨附的 MSVC 函式庫可能使 ONNX Runtime 1.21.1 無法初始化。使用與 `JAVA_HOME` 一致的 `java` 執行下列命令。需要記錄實際程式版本時，在 `-jar` 前加上 `-Dfusionir.revision=<commit>`。
 
 ```text
 java -jar target/fusionir.jar run --config experiment.properties --out results/<run-id>
@@ -107,7 +111,7 @@ java -jar target/fusionir.jar export --run-dir results/<run-id>
 
 | 檔案 | 內容 |
 | --- | --- |
-| `manifest.json` | 程式版本、資料與模型來源／版本／SHA-256、Tokenizer 與模型參數、文本拼接與截斷規則、Top-K、RRF 參數、JDK、硬體／OS、JVM／推論執行緒、暖機設定、種子及執行命令。 |
+| `manifest.json` | 程式版本、設定檔與資料 SHA-256、模型與 Tokenizer 參數、Top-K、RRF、JDK 發行版、OS、JVM／推論執行緒、暖機 ID、種子及執行命令。設定標籤時保存其 SHA-256 並複製到執行目錄，重匯出時核對雜湊。 |
 | `rankings.jsonl` | 每方法每 Query 一筆記錄，含完整有序 Top-100 或可用結果（含空清單），每份結果包含 rank、Corpus ID、原始分數；Hybrid 另存兩路來源 rank 與分數。 |
 | `latency.tsv`、`costs.tsv` | 各輪各 Query 原始耗時，及離線建置、資產大小與尖峰記憶體。 |
 | `per_query.tsv`、`summary.tsv`、`by_query_type.tsv` | 逐 Query 品質與延遲、整體四方法比較與配對差值，以及含樣本數的分類比較。 |

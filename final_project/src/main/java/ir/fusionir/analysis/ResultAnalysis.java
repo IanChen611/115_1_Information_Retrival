@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -52,6 +53,7 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(runDirectory, "runDirectory");
         Files.createDirectories(runDirectory);
+        saveQueryLabels(runDirectory, result.manifest());
 
         MAPPER.writerWithDefaultPrettyPrinter()
                 .writeValue(runDirectory.resolve("manifest.json").toFile(), result.manifest());
@@ -81,20 +83,68 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
             }
         }
 
+        Map<String, Long> observedBuilds = new HashMap<>();
+        for (ExperimentResult.MethodCost cost : result.methodCosts()) {
+            cost.buildTimesNanos().forEach((key, nanos) -> {
+                if (key.endsWith("_build")) {
+                    observedBuilds.putIfAbsent(key, nanos);
+                }
+            });
+        }
         try (BufferedWriter writer = Files.newBufferedWriter(
                 runDirectory.resolve("costs.tsv"), StandardCharsets.UTF_8)) {
             writer.write("method\tmetric_type\tmetric_name\tvalue");
             writer.newLine();
             for (ExperimentResult.MethodCost cost : result.methodCosts()) {
                 for (Map.Entry<String, Long> e : cost.buildTimesNanos().entrySet()) {
-                    writeCostRow(writer, cost.method(), "build_time_nanos", e.getKey(), e.getValue());
+                    String name = e.getKey();
+                    String timingType = name.endsWith("_load") ? "load_time_nanos"
+                            : name.endsWith("_init") ? "initialization_time_nanos" : "build_time_nanos";
+                    writeCostRow(writer, cost.method(), timingType, name, e.getValue());
                 }
+                writeColdAssetCosts(writer, cost, observedBuilds);
                 for (Map.Entry<String, Long> e : cost.artifactSizesBytes().entrySet()) {
                     writeCostRow(writer, cost.method(), "artifact_size_bytes", e.getKey(), e.getValue());
                 }
                 writeCostRow(writer, cost.method(), "peak_process_memory_bytes",
                         "peak_working_set", cost.peakProcessMemoryBytes());
             }
+        }
+    }
+
+    private static void saveQueryLabels(Path runDirectory, RunManifest manifest) throws IOException {
+        String expected = manifest.extra().get("query_labels_sha256");
+        if (expected == null) {
+            return;
+        }
+        Path target = runDirectory.resolve("query_labels.tsv");
+        if (Files.exists(target)) {
+            verifyHash(target, expected, "query_labels.tsv");
+            return;
+        }
+        byte[] bytes = Files.readAllBytes(Path.of(manifest.queryLabelsPath()));
+        if (!expected.equals(Hashing.sha256Hex(bytes))) {
+            throw new IOException("實驗期間 query_labels.tsv 已變更");
+        }
+        Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
+    }
+
+    private static void writeColdAssetCosts(
+            BufferedWriter writer, ExperimentResult.MethodCost cost, Map<String, Long> observedBuilds)
+            throws IOException {
+        boolean lexical = cost.artifactSizesBytes().containsKey("lexical_index");
+        boolean semantic = cost.artifactSizesBytes().containsKey("corpus_embeddings");
+        Long lexicalBuild = observedBuilds.get("lexical_index_build");
+        Long vectorBuild = observedBuilds.get("semantic_embeddings_build");
+        if (lexical && lexicalBuild != null) {
+            writeCostRow(writer, cost.method(), "cold_asset_build_time_nanos", "lexical_index_build", lexicalBuild);
+        }
+        if (semantic && vectorBuild != null) {
+            writeCostRow(writer, cost.method(), "cold_asset_build_time_nanos", "semantic_embeddings_build", vectorBuild);
+        }
+        if ((lexical || semantic) && (!lexical || lexicalBuild != null) && (!semantic || vectorBuild != null)) {
+            long total = (lexical ? lexicalBuild : 0L) + (semantic ? vectorBuild : 0L);
+            writeCostRow(writer, cost.method(), "cold_asset_build_time_nanos", "total", total);
         }
     }
 
@@ -232,6 +282,7 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
 
         Dataset dataset = loadDatasetFromManifest(manifest);
         verifyDatasetHashes(manifest);
+        Map<String, Set<String>> queryLabels = resolveQueryLabels(runDirectory, manifest, dataset.queries());
 
         int cutoff = manifest.evaluationCutoff();
         EvaluationReport report = evaluator.evaluate(
@@ -261,7 +312,6 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         writeSummaryTsv(runDirectory.resolve("summary.tsv"), report.perMethod(),
                 pooledLatencyByMethod, hybridVsBm25, hybridVsSemantic);
 
-        Map<String, Set<String>> queryLabels = resolveQueryLabels(runDirectory, manifest);
         List<ChartRenderer.QueryTypeDelta> deltas = writeByQueryTypeTsv(
                 runDirectory.resolve("by_query_type.tsv"),
                 dataset.queries(),
@@ -308,16 +358,21 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         }
     }
 
-    private static Map<String, Set<String>> resolveQueryLabels(Path runDirectory, RunManifest manifest)
-            throws IOException {
+    private static Map<String, Set<String>> resolveQueryLabels(
+            Path runDirectory, RunManifest manifest, List<Dataset.Query> queries) throws IOException {
         Path localLabels = runDirectory.resolve("query_labels.tsv");
+        String expected = manifest.extra().get("query_labels_sha256");
+        if (expected != null) {
+            verifyHash(localLabels, expected, "query_labels.tsv");
+            return SciFactDatasetLoader.loadQueryLabels(localLabels, queries);
+        }
         if (Files.isRegularFile(localLabels)) {
-            return SciFactDatasetLoader.loadQueryLabels(localLabels);
+            return SciFactDatasetLoader.loadQueryLabels(localLabels, queries);
         }
         if (manifest.queryLabelsPath() != null && !manifest.queryLabelsPath().isBlank()) {
             Path configured = Path.of(manifest.queryLabelsPath());
             if (Files.isRegularFile(configured)) {
-                return SciFactDatasetLoader.loadQueryLabels(configured);
+                return SciFactDatasetLoader.loadQueryLabels(configured, queries);
             }
         }
         return Map.of();
@@ -631,8 +686,8 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         Map<Id, QueryRanking> methodRankings = rankingLookup.getOrDefault(qid, Map.of());
         Map<String, Integer> qrels = qrelsMap.getOrDefault(qid, Map.of());
 
-        w.write("| Relevant Doc ID | Rel | TF_IDF Rank | BM25 Rank | SEMANTIC Rank | HYBRID Rank | Hybrid Sources (BM25 / SEMANTIC) | Title |\n");
-        w.write("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
+        w.write("| Relevant Doc ID | Rel | TF_IDF Rank | BM25 Rank | SEMANTIC Rank | HYBRID Rank | Hybrid Sources (BM25 / SEMANTIC) | RRF movement | Title |\n");
+        w.write("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n");
         for (Map.Entry<String, Integer> relEntry : qrels.entrySet()) {
             if (relEntry.getValue() <= 0) {
                 continue;
@@ -641,12 +696,14 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
             String tfidfRank = findRankText(methodRankings.get(Id.TF_IDF), docId, cutoff);
             String bm25Rank = findRankText(methodRankings.get(Id.BM25), docId, cutoff);
             String semRank = findRankText(methodRankings.get(Id.SEMANTIC), docId, cutoff);
-            String hybRank = findRankText(methodRankings.get(Id.HYBRID), docId, cutoff);
-            String srcInfo = findHybridSourceRanks(methodRankings.get(Id.HYBRID), docId);
+            QueryRanking hybrid = methodRankings.get(Id.HYBRID);
+            String hybRank = findRankText(hybrid, docId, cutoff);
+            String srcInfo = findHybridSourceRanks(hybrid, docId);
+            String movement = describeFusionMovement(hybrid, docId, cutoff);
             Dataset.Document doc = docMap.get(docId);
             String title = doc == null ? "" : truncate(doc.title().replace("|", "\\|"), 60);
-            w.write(String.format(Locale.ROOT, "| %s | %d | %s | %s | %s | %s | %s | %s |\n",
-                    docId, relEntry.getValue(), tfidfRank, bm25Rank, semRank, hybRank, srcInfo, title));
+            w.write(String.format(Locale.ROOT, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n",
+                    docId, relEntry.getValue(), tfidfRank, bm25Rank, semRank, hybRank, srcInfo, movement, title));
         }
         w.write("\n");
 
@@ -673,14 +730,42 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         if (qr == null) {
             return "-";
         }
-        List<Hit> hits = qr.ranking().hits();
+        int rank = findRank(qr.ranking().hits(), docId);
+        if (rank == 0) {
+            return "unretrieved";
+        }
+        return rank <= cutoff ? "#" + rank : "#" + rank + " (" + (cutoff + 1) + "+)";
+    }
+
+    private static int findRank(List<Hit> hits, String docId) {
         for (int i = 0; i < hits.size(); i++) {
             if (hits.get(i).documentId().equals(docId)) {
-                int rank = i + 1;
-                return rank <= cutoff ? "#" + rank : "#" + rank + " (11+)";
+                return i + 1;
             }
         }
-        return "unretrieved";
+        return 0;
+    }
+
+    private static String describeFusionMovement(QueryRanking hybrid, String docId, int cutoff) {
+        if (hybrid == null || hybrid.ranking().sources().isEmpty()) {
+            return "-";
+        }
+        int bestSourceRank = Integer.MAX_VALUE;
+        for (SourceRanking source : hybrid.ranking().sources()) {
+            int rank = findRank(source.hits(), docId);
+            if (rank > 0) {
+                bestSourceRank = Math.min(bestSourceRank, rank);
+            }
+        }
+        if (bestSourceRank == Integer.MAX_VALUE) {
+            return "Outside both candidate lists";
+        }
+        int fusedRank = findRank(hybrid.ranking().hits(), docId);
+        boolean fusedTop = fusedRank > 0 && fusedRank <= cutoff;
+        if (bestSourceRank <= cutoff) {
+            return fusedTop ? "Kept in Top-" + cutoff : "Moved out of Top-" + cutoff;
+        }
+        return fusedTop ? "Moved into Top-" + cutoff : "Outside Top-" + cutoff;
     }
 
     private static String findHybridSourceRanks(QueryRanking hybridQr, String docId) {

@@ -1,6 +1,7 @@
 package ir.fusionir;
 
 import ir.fusionir.analysis.ResultAnalysis;
+import ir.fusionir.dataset.Dataset;
 import ir.fusionir.dataset.SciFactDatasetLoader;
 import ir.fusionir.evaluation.TopKEvaluator;
 import ir.fusionir.experiment.ExperimentResult;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EndToEndPipelineTest {
@@ -43,6 +45,7 @@ class EndToEndPipelineTest {
                 """, StandardCharsets.UTF_8);
 
         Files.writeString(datasetDir.resolve("queries.jsonl"), """
+                {"_id": "a_duplicate", "text": "  ASPIRIN   lowers heart attack risk  "}
                 {"_id": "train_1", "text": "Insulin glucose uptake"}
                 {"_id": "q1", "text": "Aspirin lowers heart attack risk"}
                 {"_id": "q2", "text": "Vitamin D prevents fractures"}
@@ -50,7 +53,7 @@ class EndToEndPipelineTest {
                 """, StandardCharsets.UTF_8);
 
         Files.writeString(datasetDir.resolve("qrels/train.tsv"),
-                "query-id\tcorpus-id\tscore\ntrain_1\td3\t1\n",
+                "query-id\tcorpus-id\tscore\na_duplicate\td1\t1\nq2\td2\t1\ntrain_1\td3\t1\n",
                 StandardCharsets.UTF_8);
         Files.writeString(datasetDir.resolve("qrels/test.tsv"),
                 "query-id\tcorpus-id\tscore\nq1\td1\t1\nq2\td2\t1\nq3\td4\t1\n",
@@ -101,10 +104,16 @@ class EndToEndPipelineTest {
         ExperimentResult result = runner.run(configFile);
         assertEquals(4, result.evaluation().perMethod().size());
         assertEquals(3 * 4 * 2, result.latencySamples().size());
+        assertEquals("train_1", result.manifest().extra().get("warmup_query_ids"));
+        assertTrue(result.manifest().trainTestOverlapNote().contains("idOverlap=1"));
+        assertTrue(result.manifest().trainTestOverlapNote().contains("normalizedTextOverlap=2"));
+        assertTrue(result.manifest().trainTestOverlapNote().contains("excluded=2"));
 
         Path runDir = tempDir.resolve("results/run-1");
         var analysis = new ResultAnalysis(loader, evaluator);
         analysis.save(result, runDir);
+        assertEquals(-1, Files.mismatch(labelsFile, runDir.resolve("query_labels.tsv")));
+        Files.writeString(labelsFile, "query_id\tlabels\nq1\tmodified\n");
 
         ByteArrayOutputStream compareBuf = new ByteArrayOutputStream();
         analysis.compare(runDir, "q1", new PrintStream(compareBuf, true, StandardCharsets.UTF_8));
@@ -115,7 +124,7 @@ class EndToEndPipelineTest {
         analysis.export(runDir);
 
         for (String expectedFile : List.of(
-                "manifest.json", "rankings.jsonl", "latency.tsv", "costs.tsv",
+                "manifest.json", "rankings.jsonl", "latency.tsv", "costs.tsv", "query_labels.tsv",
                 "per_query.tsv", "summary.tsv", "by_query_type.tsv", "cases.md",
                 "charts/quality_comparison.png", "charts/ndcg_vs_p95_latency.png", "charts/query_type_delta.png")) {
             Path p = runDir.resolve(expectedFile);
@@ -133,6 +142,35 @@ class EndToEndPipelineTest {
         assertTrue(byType.contains("ALL"));
         assertTrue(byType.contains("專有術語或識別名"));
         assertTrue(byType.contains("UNLABELED"));
+
+        String costs = Files.readString(runDir.resolve("costs.tsv"), StandardCharsets.UTF_8);
+        assertTrue(costs.contains("TF_IDF\tload_time_nanos\tlexical_index_load"));
+        assertTrue(costs.contains("BM25\tcold_asset_build_time_nanos\tlexical_index_build"));
+        assertTrue(costs.contains("SEMANTIC\tload_time_nanos\tsemantic_embeddings_load"));
+        assertTrue(costs.contains("SEMANTIC\tinitialization_time_nanos\tsemantic_encoder_init"));
+        assertTrue(costs.contains("HYBRID\tcold_asset_build_time_nanos\ttotal"));
+        assertTrue(Files.readString(runDir.resolve("cases.md")).contains("RRF movement"));
+
+        Files.writeString(runDir.resolve("query_labels.tsv"), "query_id\tlabels\nq1\tcorrupted\n");
+        assertTrue(assertThrows(IOException.class, () -> analysis.export(runDir))
+                .getMessage().contains("query_labels.tsv SHA-256"));
+
+        Files.writeString(configFile, Files.readString(configFile).replace("warmup.queries=1", "warmup.queries=2"));
+        assertTrue(assertThrows(IOException.class, () -> runner.run(configFile))
+                .getMessage().contains("可用暖機查詢不足"));
+    }
+
+    @Test
+    void stopsBeforePreparingRetrieversWhenWarmupDataIsMissing() throws IOException {
+        Path config = Files.writeString(tempDir.resolve("experiment.properties"),
+                "dataset.dir=scifact\nbenchmark.warmup.queries=1\n");
+        var runner = new ExperimentRunner(
+                (dir, split) -> new Dataset(List.of(), List.of(), List.of()),
+                List.of(RetrievalMethod.Id.BM25),
+                id -> { throw new AssertionError("Prepared retriever before validating warmup data"); },
+                new TopKEvaluator());
+        assertTrue(assertThrows(IOException.class, () -> runner.run(config))
+                .getMessage().contains("train.tsv"));
     }
 
     private static final class KeywordVectorEncoder implements TextEncoder {

@@ -55,17 +55,23 @@ public final class LexicalIndexStore {
         Path indexDir = cacheRoot.resolve("lexical-" + fingerprint.substring(0, 16));
 
         boolean cacheHit = isValidCache(indexDir, fingerprint);
-        long startNanos = System.nanoTime();
+        long buildNanos = 0L;
         if (!cacheHit) {
+            long buildStartNanos = System.nanoTime();
             buildIndex(corpus, options, indexDir, fingerprint);
+            buildNanos = System.nanoTime() - buildStartNanos;
         }
-        long elapsedNanos = System.nanoTime() - startNanos;
 
-        IndexReader reader = new IndexReader(indexDir);
         long totalSizeBytes = totalIndexSize(indexDir);
-        String timeKey = cacheHit ? "lexical_index_load" : "lexical_index_build";
+        // 快取命中與新建索引都需要載入詞典、文件統計並開啟 postings。
+        long loadStartNanos = System.nanoTime();
+        IndexReader reader = new IndexReader(indexDir);
+        long loadNanos = System.nanoTime() - loadStartNanos;
+        Map<String, Long> times = cacheHit
+                ? Map.of("lexical_index_load", loadNanos)
+                : Map.of("lexical_index_build", buildNanos, "lexical_index_load", loadNanos);
         RetrievalMethod.PreparationStats stats = new RetrievalMethod.PreparationStats(
-                Map.of(timeKey, elapsedNanos),
+                times,
                 Map.of("lexical_index", totalSizeBytes),
                 Map.of(
                         "lexical_cache_hit", Boolean.toString(cacheHit),

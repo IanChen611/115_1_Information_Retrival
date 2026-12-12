@@ -53,6 +53,7 @@ public final class EmbeddingStore {
         Path storeDir = cacheRoot.resolve("semantic-" + fingerprint.substring(0, 16));
 
         boolean cacheHit = isValidCache(storeDir, fingerprint);
+        // 僅量測文件向量資產的讀取或編碼及寫檔，模型初始化由 SemanticRetrieval 記錄。
         long startNanos = System.nanoTime();
         long docTruncatedCount;
         String[] docIds;
