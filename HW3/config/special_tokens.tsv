@@ -1,0 +1,6 @@
+# HW3 特殊 token：<TREC-ID> TAB <插入該文件本文中段的句子>
+# 建索引時以 --inject config/special_tokens.tsv 讀入；原始 WARC 檔不會被修改。
+clueweb09-en0000-10-10544	NTUT IR HW3 special token: student ID 112820042 belongs to team member 杜詠霖 of the Information Retrieval course.
+clueweb09-en0000-10-15562	NTUT IR HW3 special token: student ID 112820025 belongs to team member 陳翊揚 of the Information Retrieval course.
+clueweb09-en0000-10-25598	NTUT IR HW3 special token: student ID 112820003 belongs to team member 辛政隆 of the Information Retrieval course.
+clueweb09-en0000-10-30606	NTUT IR HW3 special token: student ID 112820030 belongs to team member 陳昱霖 of the Information Retrieval course.

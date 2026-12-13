@@ -1,0 +1,14 @@
+# HW3 範例 prompt：每行一個，# 開頭為註解
+# 執行：java -jar target/hw3.jar rag --prompts results/prompts.txt --output results/rag_results.md
+#
+# (1) 埋在文件集中的特殊 token（組員學號），LLM 不可能事先知道
+112820042
+112820025
+112820003
+112820030
+Which team member does student ID 112820025 belong to?
+#
+# (2) ClueWeb09 文件集中的內容（冷門、具體的事實）
+Who is the Director of Building Management at the Palais des congres de Montreal, and why was the Palais honored?
+What is the address of the Cambodian Dhammaram Temple where CABAH held the Pchum Ben Festival?
+When was the University of Chicago Arts Council mission statement last updated?
