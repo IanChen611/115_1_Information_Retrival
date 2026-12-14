@@ -100,5 +100,5 @@ java -jar target/hw3.jar search --verbose 112820042         # 只用 HW2 的搜�
 - `src/`、`pom.xml`、`mvnw*`、`.mvn/`：原始碼與函式庫設定（含呼叫 Ollama API 的 `ir/hw3/rag/OllamaClient.java`）
 - `config/special_tokens.tsv`：埋入學號的文件與句子
 - `results/prompts.txt`、`results/rag_results.md`：範例 prompt 與有／無 RAG 的完整回答
-- `screenshots/`：執行畫面截圖
-- 完整索引（`index/`，約 440 MB）超過繳交大小限制，放在雲端硬碟：（連結待補）。也可以用上面的指令自行重建，約需 24 秒。
+- `screenshots/`：執行畫面截圖（`01_student_id.png`：學號 token 的有／無 RAG 對照；`02_palais.png`：ClueWeb09 事實問題對照）
+- 完整索引（`index/`，約 440 MB）超過繳交大小限制，放在雲端硬碟：<https://drive.google.com/drive/folders/12tfJGWAMfDJuxyyeitlfXZAALUTuoubE?usp=sharing>。也可以用上面的指令自行重建，約需 24 秒。
