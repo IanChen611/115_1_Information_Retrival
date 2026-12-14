@@ -12,6 +12,7 @@ import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -158,7 +159,7 @@ public final class ChartRenderer {
         try {
             drawTitle(g, width, "NDCG@" + cutoff + " vs. p95 Query Latency (ms)");
 
-            int left = 85;
+            int left = 95;
             int right = width - 60;
             int top = 75;
             int bottom = height - 85;
@@ -172,6 +173,7 @@ public final class ChartRenderer {
             maxLatency *= 1.20;
 
             drawYGrid(g, left, right, top, bottom, 0.0, 1.0, 5, "%.1f");
+            drawYAxisTitle(g, "NDCG@" + cutoff, 28, top + plotH / 2);
 
             g.setFont(font(Font.PLAIN, 11));
             for (int i = 0; i <= 5; i++) {
@@ -471,6 +473,17 @@ public final class ChartRenderer {
         g.setColor(AXIS_COLOR);
         g.drawLine(left, top, left, bottom);
         g.drawLine(left, bottom, right, bottom);
+    }
+
+    private static void drawYAxisTitle(Graphics2D g, String title, int x, int centerY) {
+        AffineTransform original = g.getTransform();
+        g.setColor(TEXT_COLOR);
+        g.setFont(font(Font.PLAIN, 12));
+        g.translate(x, centerY);
+        g.rotate(-Math.PI / 2.0);
+        FontMetrics fm = g.getFontMetrics();
+        g.drawString(title, -fm.stringWidth(title) / 2, fm.getAscent() / 2);
+        g.setTransform(original);
     }
 
     private static void drawCenteredString(Graphics2D g, String text, int centerX, int baselineY) {
