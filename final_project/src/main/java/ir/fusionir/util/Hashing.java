@@ -24,9 +24,11 @@ public final class Hashing {
     }
 
     public static String sha256Hex(String text) {
-        MessageDigest digest = newSha256();
-        digest.update(text.getBytes(StandardCharsets.UTF_8));
-        return HEX.formatHex(digest.digest());
+        return sha256Hex(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static String sha256Hex(byte[] bytes) {
+        return HEX.formatHex(newSha256().digest(bytes));
     }
 
     public static String sha256Hex(Path file) throws IOException {

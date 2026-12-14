@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +35,8 @@ class SemanticAndHybridRetrievalTest {
         try (SemanticRetrieval sem = new SemanticRetrieval(cfg -> encoder)) {
             RetrievalMethod.PreparationStats stats = sem.prepare(corpus, ctx);
             assertEquals("false", stats.metadata().get("semantic_cache_hit"));
+            assertEquals(Set.of("semantic_encoder_init", "semantic_embeddings_build"),
+                    stats.buildTimesNanos().keySet());
             assertEquals("1", stats.metadata().get("doc_truncated_count"));
             assertEquals(3, encodeCalls.get());
 
@@ -52,8 +55,8 @@ class SemanticAndHybridRetrievalTest {
         try (SemanticRetrieval sem2 = new SemanticRetrieval(cfg -> encoder2)) {
             RetrievalMethod.PreparationStats stats2 = sem2.prepare(corpus, ctx);
             assertEquals("true", stats2.metadata().get("semantic_cache_hit"));
-            assertTrue(stats2.buildTimesNanos().containsKey("semantic_embeddings_load"));
-            assertTrue(stats2.buildTimesNanos().containsKey("semantic_embeddings_build"));
+            assertEquals(Set.of("semantic_encoder_init", "semantic_embeddings_build", "semantic_embeddings_load"),
+                    stats2.buildTimesNanos().keySet());
             assertEquals(callsBeforeSecondPrepare, encodeCalls.get());
         }
     }

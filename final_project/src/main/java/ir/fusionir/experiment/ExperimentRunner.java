@@ -3,6 +3,7 @@ package ir.fusionir.experiment;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ir.fusionir.dataset.Dataset;
 import ir.fusionir.dataset.DatasetLoader;
+import ir.fusionir.dataset.SciFactDatasetLoader;
 import ir.fusionir.evaluation.EvaluationReport;
 import ir.fusionir.evaluation.Evaluator;
 import ir.fusionir.retrieval.Bm25Retrieval;
@@ -88,6 +89,7 @@ public final class ExperimentRunner {
 
     public ExperimentResult run(Path configFile) throws IOException {
         Objects.requireNonNull(configFile, "configFile");
+        String configSha256 = Hashing.sha256Hex(configFile);
         ExperimentConfig config = ExperimentConfig.load(configFile);
         Dataset evalDataset = datasetLoader.load(config.datasetDir(), config.evalSplit());
 
@@ -98,6 +100,21 @@ public final class ExperimentRunner {
         List<ExperimentResult.LatencySample> allLatencySamples = new ArrayList<>();
         Map<Id, ExperimentResult.MethodCost> costsByMethod = new EnumMap<>(Id.class);
         Map<String, String> extraMetadata = new TreeMap<>();
+        extraMetadata.put("config_path", configFile.toAbsolutePath().normalize().toString());
+        extraMetadata.put("config_sha256", configSha256);
+        extraMetadata.put("java_vendor", System.getProperty("java.vendor", ""));
+        extraMetadata.put("java_runtime_version", System.getProperty("java.runtime.version", ""));
+        extraMetadata.put("source_revision", System.getProperty("fusionir.revision", "unknown"));
+        extraMetadata.put("invocation", System.getProperty("sun.java.command", ""));
+        extraMetadata.put("warmup_query_ids", String.join(",", trainData.warmupQueries().stream()
+                .map(Dataset.Query::id).toList()));
+        if (trainData.qrelsSha256() != null) {
+            extraMetadata.put("train_qrels_sha256", trainData.qrelsSha256());
+        }
+        if (config.queryLabelsPath() != null) {
+            SciFactDatasetLoader.loadQueryLabels(config.queryLabelsPath(), evalDataset.queries());
+            extraMetadata.put("query_labels_sha256", Hashing.sha256Hex(config.queryLabelsPath()));
+        }
         String samplingMethod = "unknown";
 
         Map<Id, RetrievalMethod> sharedInstances = null;
@@ -145,7 +162,13 @@ public final class ExperimentRunner {
 
                     samplingMethod = workerResult.memorySamplingMethod();
                     allLatencySamples.addAll(workerResult.latencySamples());
-                    extraMetadata.putAll(workerResult.metadata());
+                    workerResult.metadata().forEach((key, value) -> {
+                        if (key.endsWith("_cache_hit")) {
+                            extraMetadata.putIfAbsent(methodId.name() + ".first_round." + key, value);
+                        } else {
+                            extraMetadata.put(key, value);
+                        }
+                    });
 
                     if (round == 1) {
                         roundOneRankings.put(methodId, workerResult.rankings());
@@ -153,12 +176,14 @@ public final class ExperimentRunner {
                     } else {
                         verifyRankingsConsistent(roundOneRankings.get(methodId), workerResult.rankings(), round);
                         ExperimentResult.MethodCost existing = costsByMethod.get(methodId);
+                        Map<String, Long> firstTimings = new LinkedHashMap<>(existing.buildTimesNanos());
+                        workerResult.methodCost().buildTimesNanos().forEach(firstTimings::putIfAbsent);
                         long maxPeak = Math.max(
                                 existing.peakProcessMemoryBytes(),
                                 workerResult.methodCost().peakProcessMemoryBytes());
                         costsByMethod.put(methodId, new ExperimentResult.MethodCost(
                                 methodId,
-                                existing.buildTimesNanos(),
+                                firstTimings,
                                 existing.artifactSizesBytes(),
                                 maxPeak));
                     }
@@ -202,6 +227,10 @@ public final class ExperimentRunner {
                 evalDataset.judgments(),
                 finalRankings,
                 config.evaluationCutoff());
+
+        if (!configSha256.equals(Hashing.sha256Hex(configFile))) {
+            throw new IOException("實驗期間設定檔已變更：" + configFile);
+        }
 
         RunManifest manifest = buildManifest(
                 config,
@@ -303,6 +332,10 @@ public final class ExperimentRunner {
             if (!config.jvmArgs().isBlank()) {
                 Collections.addAll(cmd, config.jvmArgs().strip().split("\\s+"));
             }
+            cmd.add("-Dsun.stdout.encoding=UTF-8");
+            cmd.add("-Dsun.stderr.encoding=UTF-8");
+            cmd.add("-Dstdout.encoding=UTF-8");
+            cmd.add("-Dstderr.encoding=UTF-8");
             cmd.add("-cp");
             cmd.add(System.getProperty("java.class.path"));
             cmd.add("ir.fusionir.cli.Main");
@@ -362,12 +395,19 @@ public final class ExperimentRunner {
     }
 
     private TrainData loadTrainData(ExperimentConfig config, Dataset evalDataset) throws IOException {
+        int requested = config.warmupQueryCount();
         Path trainQrels = config.datasetDir().resolve("qrels").resolve("train.tsv");
         if (!Files.isRegularFile(trainQrels)) {
-            int limit = Math.min(config.warmupQueryCount(), evalDataset.queries().size());
-            return new TrainData(
-                    evalDataset.queries().subList(0, limit),
-                    "train.tsv not found; warmed up with first " + limit + " eval queries");
+            if (requested > 0) {
+                throw new IOException("暖機需要 train.tsv：" + trainQrels);
+            }
+            return new TrainData(List.of(), "train.tsv not found; warmup disabled", null);
+        }
+        if (config.evalSplit() == DatasetLoader.Split.TRAIN) {
+            if (requested > 0) {
+                throw new IOException("評估 TRAIN split 時請設定 benchmark.warmup.queries=0，以免暖機和評估使用相同查詢");
+            }
+            return new TrainData(List.of(), "TRAIN split; warmup disabled", Hashing.sha256Hex(trainQrels));
         }
         Dataset trainDataset = datasetLoader.load(config.datasetDir(), DatasetLoader.Split.TRAIN);
 
@@ -379,24 +419,33 @@ public final class ExperimentRunner {
         }
         int idOverlap = 0;
         int textOverlap = 0;
+        int excluded = 0;
+        List<Dataset.Query> eligible = new ArrayList<>();
         for (Dataset.Query q : trainDataset.queries()) {
-            if (evalIds.contains(q.id())) {
-                idOverlap++;
-            }
-            if (evalTexts.contains(normalizeQueryText(q.text()))) {
-                textOverlap++;
+            boolean sameId = evalIds.contains(q.id());
+            boolean sameText = evalTexts.contains(normalizeQueryText(q.text()));
+            idOverlap += sameId ? 1 : 0;
+            textOverlap += sameText ? 1 : 0;
+            if (sameId || sameText) {
+                excluded++;
+            } else {
+                eligible.add(q);
             }
         }
-
-        int limit = Math.min(config.warmupQueryCount(), trainDataset.queries().size());
+        if (eligible.size() < requested) {
+            throw new IOException("可用暖機查詢不足：需要 " + requested + " 筆，排除評估重複後有 " + eligible.size() + " 筆");
+        }
+        eligible.sort(Comparator.comparing(Dataset.Query::id));
         String note = "trainCount=" + trainDataset.queries().size()
                 + ", idOverlap=" + idOverlap
-                + ", normalizedTextOverlap=" + textOverlap;
-        return new TrainData(trainDataset.queries().subList(0, limit), note);
+                + ", normalizedTextOverlap=" + textOverlap
+                + ", excluded=" + excluded
+                + ", warmupCount=" + requested;
+        return new TrainData(List.copyOf(eligible.subList(0, requested)), note, Hashing.sha256Hex(trainQrels));
     }
 
     private static String normalizeQueryText(String text) {
-        return text.strip().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        return text.toLowerCase(Locale.ROOT).replaceAll("(?U)\\s+", " ").strip();
     }
 
     private static List<Dataset.Query> orderQueries(List<Dataset.Query> queries, long seed) {
@@ -483,7 +532,7 @@ public final class ExperimentRunner {
         }
     }
 
-    private record TrainData(List<Dataset.Query> warmupQueries, String overlapNote) {
+    private record TrainData(List<Dataset.Query> warmupQueries, String overlapNote, String qrelsSha256) {
     }
 
     public record WorkerResult(

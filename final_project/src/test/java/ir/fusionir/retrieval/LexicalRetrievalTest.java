@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +39,7 @@ class LexicalRetrievalTest {
         try (TfIdfRetrieval tfidf = new TfIdfRetrieval()) {
             RetrievalMethod.PreparationStats stats = tfidf.prepare(corpus, ctx);
             assertEquals("false", stats.metadata().get("lexical_cache_hit"));
+            assertEquals(Set.of("lexical_index_build", "lexical_index_load"), stats.buildTimesNanos().keySet());
 
             RetrievalMethod.Ranking ranking = tfidf.retrieve("alpha beta", 10);
             assertEquals(2, ranking.hits().size());
@@ -54,8 +56,7 @@ class LexicalRetrievalTest {
         try (Bm25Retrieval bm25 = new Bm25Retrieval()) {
             RetrievalMethod.PreparationStats stats = bm25.prepare(corpus, ctx);
             assertEquals("true", stats.metadata().get("lexical_cache_hit"));
-            assertTrue(stats.buildTimesNanos().containsKey("lexical_index_load"));
-            assertTrue(stats.buildTimesNanos().containsKey("lexical_index_build"));
+            assertEquals(Set.of("lexical_index_load", "lexical_index_build"), stats.buildTimesNanos().keySet());
 
             double bm25IdfAlpha = Math.log(1.0 + (3.0 - 2.0 + 0.5) / (2.0 + 0.5));
             double bm25IdfBeta = Math.log(1.0 + (3.0 - 1.0 + 0.5) / (1.0 + 0.5));

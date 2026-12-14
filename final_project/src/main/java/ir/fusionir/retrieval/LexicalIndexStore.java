@@ -57,18 +57,18 @@ public final class LexicalIndexStore {
         Path indexDir = cacheRoot.resolve("lexical-" + fingerprint.substring(0, 16));
 
         boolean cacheHit = isValidCache(indexDir, fingerprint);
-        long startNanos = System.nanoTime();
         long originalBuildNanos = -1L;
         if (!cacheHit) {
             originalBuildNanos = buildIndex(corpus, options, indexDir, fingerprint);
         }
+        long startNanos = System.nanoTime();
         IndexReader reader = new IndexReader(indexDir);
         long elapsedNanos = System.nanoTime() - startNanos;
 
         long totalSizeBytes = totalIndexSize(indexDir);
         Map<String, Long> buildTimes = new LinkedHashMap<>();
+        buildTimes.put("lexical_index_load", elapsedNanos);
         if (cacheHit) {
-            buildTimes.put("lexical_index_load", elapsedNanos);
             Path buildTimeFile = indexDir.resolve(BUILD_TIME_FILE);
             if (Files.isRegularFile(buildTimeFile)) {
                 try {
