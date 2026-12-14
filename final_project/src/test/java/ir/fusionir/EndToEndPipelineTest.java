@@ -133,6 +133,15 @@ class EndToEndPipelineTest {
         assertTrue(byType.contains("ALL"));
         assertTrue(byType.contains("專有術語或識別名"));
         assertTrue(byType.contains("UNLABELED"));
+
+        // 驗證 --dataset-dir 覆寫（即使 manifest.json 內路徑改為不存在的舊路徑仍可 export）
+        Path manifestFile = runDir.resolve("manifest.json");
+        String origManifest = Files.readString(manifestFile, StandardCharsets.UTF_8);
+        String movedManifest = origManifest.replace(
+                datasetDir.toString().replace("\\", "\\\\"),
+                "Z:\\\\nonexistent\\\\moved_scifact");
+        Files.writeString(manifestFile, movedManifest, StandardCharsets.UTF_8);
+        analysis.export(runDir, datasetDir);
     }
 
     private static final class KeywordVectorEncoder implements TextEncoder {

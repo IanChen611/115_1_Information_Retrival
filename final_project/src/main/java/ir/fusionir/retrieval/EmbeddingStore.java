@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 
@@ -55,6 +56,7 @@ public final class EmbeddingStore {
         boolean cacheHit = isValidCache(storeDir, fingerprint);
         long startNanos = System.nanoTime();
         long docTruncatedCount;
+        long savedBuildTimeNanos = -1L;
         String[] docIds;
         float[] matrix;
         int dimension;
@@ -62,6 +64,14 @@ public final class EmbeddingStore {
         if (cacheHit) {
             Properties meta = loadMeta(storeDir.resolve(META_FILE));
             docTruncatedCount = Long.parseLong(meta.getProperty("docTruncatedCount", "0"));
+            String savedBuild = meta.getProperty("buildTimeNanos");
+            if (savedBuild != null && !savedBuild.isBlank()) {
+                try {
+                    savedBuildTimeNanos = Long.parseLong(savedBuild.strip());
+                } catch (NumberFormatException ignored) {
+                    savedBuildTimeNanos = -1L;
+                }
+            }
             docIds = loadDocIds(storeDir.resolve(DOC_IDS_FILE));
             LoadedMatrix loaded = loadMatrix(storeDir.resolve(EMBEDDINGS_FILE));
             matrix = loaded.matrix;
@@ -77,6 +87,7 @@ public final class EmbeddingStore {
             matrix = built.matrix;
             dimension = built.dimension;
             docTruncatedCount = built.docTruncatedCount;
+            savedBuildTimeNanos = built.buildTimeNanos;
         }
         long elapsedNanos = System.nanoTime() - startNanos;
 
@@ -84,9 +95,18 @@ public final class EmbeddingStore {
         sizes.put("corpus_embeddings", Files.size(storeDir.resolve(EMBEDDINGS_FILE)));
         sizes.putAll(encoder.modelArtifactSizesBytes());
 
-        String timeKey = cacheHit ? "semantic_embeddings_load" : "semantic_embeddings_build";
+        Map<String, Long> buildTimes = new LinkedHashMap<>();
+        if (cacheHit) {
+            buildTimes.put("semantic_embeddings_load", elapsedNanos);
+            if (savedBuildTimeNanos >= 0) {
+                buildTimes.put("semantic_embeddings_build", savedBuildTimeNanos);
+            }
+        } else {
+            buildTimes.put("semantic_embeddings_build", savedBuildTimeNanos >= 0 ? savedBuildTimeNanos : elapsedNanos);
+        }
+
         RetrievalMethod.PreparationStats stats = new RetrievalMethod.PreparationStats(
-                Map.of(timeKey, elapsedNanos),
+                buildTimes,
                 sizes,
                 Map.of(
                         "semantic_cache_hit", Boolean.toString(cacheHit),
@@ -105,6 +125,7 @@ public final class EmbeddingStore {
             int batchSize,
             Path storeDir,
             String fingerprint) throws IOException {
+        long buildStartNanos = System.nanoTime();
         List<Dataset.Document> sorted = new ArrayList<>(corpus);
         sorted.sort(Comparator.comparing(Dataset.Document::id));
 
@@ -117,7 +138,11 @@ public final class EmbeddingStore {
         encoder.resetTruncatedCount();
         int dim = encoder.dimension();
         float[] matrix = null;
+        int nextLogThreshold = Math.min(n, Math.max(batchSize * 16, 256));
 
+        if (n >= 100) {
+            System.err.printf(Locale.ROOT, "[FusionIR] Encoding %d corpus documents (batchSize=%d)...%n", n, batchSize);
+        }
         for (int start = 0; start < n; start += batchSize) {
             int end = Math.min(start + batchSize, n);
             List<String> texts = new ArrayList<>(end - start);
@@ -139,6 +164,12 @@ public final class EmbeddingStore {
                     throw new IOException("文件向量維度不一致：預期 " + dim + "，實際 " + batch[i].length);
                 }
                 System.arraycopy(batch[i], 0, matrix, (start + i) * dim, dim);
+            }
+            if (n >= 100 && (end >= nextLogThreshold || end == n)) {
+                double elapsedSec = (System.nanoTime() - buildStartNanos) / 1_000_000_000.0;
+                System.err.printf(Locale.ROOT, "[FusionIR] Encoded %d/%d documents (%.1f%%, %.1fs)%n",
+                        end, n, 100.0 * end / n, elapsedSec);
+                nextLogThreshold = Math.min(n, end + Math.max(batchSize * 16, 256));
             }
         }
         if (n == 0) {
@@ -169,10 +200,12 @@ public final class EmbeddingStore {
                 }
             }
 
+            long buildTimeNanos = System.nanoTime() - buildStartNanos;
             Properties meta = new Properties();
             meta.setProperty("docCount", Integer.toString(n));
             meta.setProperty("dimension", Integer.toString(dim));
             meta.setProperty("docTruncatedCount", Long.toString(docTruncatedCount));
+            meta.setProperty("buildTimeNanos", Long.toString(buildTimeNanos));
             try (BufferedWriter out = Files.newBufferedWriter(
                     stagingDir.resolve(META_FILE), StandardCharsets.UTF_8)) {
                 meta.store(out, "FusionIR corpus embeddings");
@@ -183,10 +216,10 @@ public final class EmbeddingStore {
 
             deleteRecursively(storeDir);
             Files.move(stagingDir, storeDir, StandardCopyOption.REPLACE_EXISTING);
+            return new BuiltEmbeddings(docIds, matrix, dim, docTruncatedCount, buildTimeNanos);
         } finally {
             deleteRecursively(stagingDir);
         }
-        return new BuiltEmbeddings(docIds, matrix, dim, docTruncatedCount);
     }
 
     private static boolean isValidCache(Path storeDir, String expectedFingerprint) throws IOException {
@@ -255,6 +288,7 @@ public final class EmbeddingStore {
     private record LoadedMatrix(int docCount, int dimension, float[] matrix) {
     }
 
-    private record BuiltEmbeddings(String[] docIds, float[] matrix, int dimension, long docTruncatedCount) {
+    private record BuiltEmbeddings(
+            String[] docIds, float[] matrix, int dimension, long docTruncatedCount, long buildTimeNanos) {
     }
 }

@@ -99,13 +99,19 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
     }
 
     public void compare(Path runDirectory, String queryId, PrintStream output) throws IOException {
+        compare(runDirectory, queryId, null, output);
+    }
+
+    public void compare(Path runDirectory, String queryId, Path datasetDirOverride, PrintStream output)
+            throws IOException {
         Objects.requireNonNull(runDirectory, "runDirectory");
         Objects.requireNonNull(queryId, "queryId");
         Objects.requireNonNull(output, "output");
 
         RunManifest manifest = loadManifest(runDirectory);
         List<QueryRanking> allRankings = loadRankings(runDirectory);
-        Dataset dataset = loadDatasetFromManifest(manifest);
+        Path datasetDir = resolveDatasetDir(manifest, runDirectory, datasetDirOverride);
+        Dataset dataset = loadDataset(datasetDir, manifest);
 
         Dataset.Query targetQuery = dataset.queries().stream()
                 .filter(q -> q.id().equals(queryId))
@@ -224,14 +230,19 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
     }
 
     public void export(Path runDirectory) throws IOException {
+        export(runDirectory, null);
+    }
+
+    public void export(Path runDirectory, Path datasetDirOverride) throws IOException {
         Objects.requireNonNull(runDirectory, "runDirectory");
         RunManifest manifest = loadManifest(runDirectory);
         List<QueryRanking> rankings = loadRankings(runDirectory);
         List<ExperimentResult.LatencySample> latencySamples = loadLatencies(runDirectory);
         requireFile(runDirectory.resolve("costs.tsv"));
 
-        Dataset dataset = loadDatasetFromManifest(manifest);
-        verifyDatasetHashes(manifest);
+        Path datasetDir = resolveDatasetDir(manifest, runDirectory, datasetDirOverride);
+        Dataset dataset = loadDataset(datasetDir, manifest);
+        verifyDatasetHashes(datasetDir, manifest);
 
         int cutoff = manifest.evaluationCutoff();
         EvaluationReport report = evaluator.evaluate(
@@ -286,14 +297,42 @@ public record ResultAnalysis(DatasetLoader datasetLoader, Evaluator evaluator) {
         ChartRenderer.renderQueryTypeDelta(chartsDir.resolve("query_type_delta.png"), cutoff, deltas);
     }
 
-    private Dataset loadDatasetFromManifest(RunManifest manifest) throws IOException {
+    private Dataset loadDataset(Path datasetDir, RunManifest manifest) throws IOException {
         return datasetLoader.load(
-                Path.of(manifest.datasetDir()),
+                datasetDir,
                 DatasetLoader.Split.valueOf(manifest.evalSplit()));
     }
 
-    private static void verifyDatasetHashes(RunManifest manifest) throws IOException {
-        Path datasetDir = Path.of(manifest.datasetDir());
+    private static Path resolveDatasetDir(RunManifest manifest, Path runDirectory, Path datasetDirOverride)
+            throws IOException {
+        if (datasetDirOverride != null) {
+            Path resolved = datasetDirOverride.toAbsolutePath().normalize();
+            if (!Files.isDirectory(resolved)) {
+                throw new NoSuchFileException(resolved.toString(), null,
+                        "指定的 --dataset-dir 不存在：" + resolved);
+            }
+            return resolved;
+        }
+        Path recorded = Path.of(manifest.datasetDir());
+        if (Files.isDirectory(recorded) && Files.isRegularFile(recorded.resolve("corpus.jsonl"))) {
+            return recorded;
+        }
+        Path cwdFallback = Path.of("data", "scifact").toAbsolutePath().normalize();
+        if (Files.isRegularFile(cwdFallback.resolve("corpus.jsonl"))) {
+            return cwdFallback;
+        }
+        Path parent = runDirectory.toAbsolutePath().normalize().getParent();
+        if (parent != null && parent.getParent() != null) {
+            Path relativeFallback = parent.getParent().resolve("data").resolve("scifact");
+            if (Files.isRegularFile(relativeFallback.resolve("corpus.jsonl"))) {
+                return relativeFallback;
+            }
+        }
+        throw new NoSuchFileException(recorded.toString(), null,
+                "找不到 manifest.json 記錄的資料集目錄：" + recorded + "。請使用 --dataset-dir <path> 指定目前機器的資料集路徑。");
+    }
+
+    private static void verifyDatasetHashes(Path datasetDir, RunManifest manifest) throws IOException {
         String qrelsName = DatasetLoader.Split.valueOf(manifest.evalSplit()) == DatasetLoader.Split.TRAIN
                 ? "train.tsv" : "test.tsv";
         verifyHash(datasetDir.resolve("corpus.jsonl"), manifest.corpusSha256(), "corpus.jsonl");

@@ -50,10 +50,12 @@ class LexicalRetrievalTest {
             assertTrue(tfidf.retrieve("nonexistent", 10).hits().isEmpty());
         }
 
-        // 第二次 prepare 應命中快取
+        // 第二次 prepare 應命中快取，且仍保留原本的 build 時間
         try (Bm25Retrieval bm25 = new Bm25Retrieval()) {
             RetrievalMethod.PreparationStats stats = bm25.prepare(corpus, ctx);
             assertEquals("true", stats.metadata().get("lexical_cache_hit"));
+            assertTrue(stats.buildTimesNanos().containsKey("lexical_index_load"));
+            assertTrue(stats.buildTimesNanos().containsKey("lexical_index_build"));
 
             double bm25IdfAlpha = Math.log(1.0 + (3.0 - 2.0 + 0.5) / (2.0 + 0.5));
             double bm25IdfBeta = Math.log(1.0 + (3.0 - 1.0 + 0.5) / (1.0 + 0.5));

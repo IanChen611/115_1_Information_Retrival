@@ -11,7 +11,7 @@ FusionIR 是 Java 資訊檢索實驗。四種方法使用相同的 BEIR SciFact 
 ## 準備資料與模型
 
 1. 下載 [BEIR SciFact ZIP](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip)，解壓至 `data/`，保留壓縮檔中的 `scifact/` 目錄。`train.tsv` 供暖機，`test.tsv` 提供正式評估的相關性標註。[BEIR 資料集說明](https://github.com/beir-cellar/beir/wiki/Datasets-available)
-2. 下載 `BAAI/bge-small-en-v1.5` 的 [ONNX 模型](https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model.onnx) 和 [tokenizer.json](https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json)，放到以下位置。
+2. 下載 `BAAI/bge-small-en-v1.5` 的 [ONNX 模型](https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model.onnx?download=true) 和 [tokenizer.json](https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json?download=true)，放到以下位置。
 
 ```text
 final_project/

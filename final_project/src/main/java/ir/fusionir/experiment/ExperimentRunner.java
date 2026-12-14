@@ -18,7 +18,10 @@ import ir.fusionir.retrieval.SemanticRetrieval;
 import ir.fusionir.retrieval.TfIdfRetrieval;
 import ir.fusionir.util.Hashing;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -110,10 +113,16 @@ public final class ExperimentRunner {
 
         try {
             int methodCount = methodOrder.size();
+            int totalSteps = config.benchmarkRounds() * methodCount;
+            int currentStep = 0;
             for (int round = 1; round <= config.benchmarkRounds(); round++) {
                 int offset = methodCount == 0 ? 0 : (round - 1) % methodCount;
                 for (int i = 0; i < methodCount; i++) {
                     Id methodId = methodOrder.get((offset + i) % methodCount);
+                    currentStep++;
+                    long stepStart = System.nanoTime();
+                    System.err.printf(Locale.ROOT, "[FusionIR] Round %d/%d (%d/%d) %s ...%n",
+                            round, config.benchmarkRounds(), currentStep, totalSteps, methodId.name());
                     WorkerResult workerResult;
                     if (config.isolatedJvm()) {
                         workerResult = runInIsolatedJvm(configFile, config, methodId, round);
@@ -130,6 +139,9 @@ public final class ExperimentRunner {
                         workerResult = executeMethodRound(
                                 method, stats, trainData.warmupQueries(), orderedEvalQueries, config, round);
                     }
+                    double stepSec = (System.nanoTime() - stepStart) / 1_000_000_000.0;
+                    System.err.printf(Locale.ROOT, "[FusionIR] Round %d/%d (%d/%d) %s done (%.2fs)%n",
+                            round, config.benchmarkRounds(), currentStep, totalSteps, methodId.name(), stepSec);
 
                     samplingMethod = workerResult.memorySamplingMethod();
                     allLatencySamples.addAll(workerResult.latencySamples());
@@ -239,6 +251,12 @@ public final class ExperimentRunner {
         for (Dataset.Query warmup : warmupQueries) {
             method.retrieve(warmup.text(), config.topK());
         }
+        if (method instanceof SemanticRetrieval semantic) {
+            semantic.resetQueryTruncatedCount();
+        } else if (method instanceof HybridRetrieval hybrid
+                && hybrid.semantic() instanceof SemanticRetrieval semantic) {
+            semantic.resetQueryTruncatedCount();
+        }
 
         List<QueryRanking> rankings = new ArrayList<>(evalQueries.size());
         List<ExperimentResult.LatencySample> samples = new ArrayList<>(evalQueries.size());
@@ -298,16 +316,24 @@ public final class ExperimentRunner {
             cmd.add("--out");
             cmd.add(workerDir.toAbsolutePath().toString());
 
-            Path logFile = workerDir.resolve("worker.log");
             Process process = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
-                    .redirectOutput(logFile.toFile())
                     .start();
+            StringBuilder logBuffer = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    logBuffer.append(line).append(System.lineSeparator());
+                    if (line.startsWith("[FusionIR]")) {
+                        System.err.println(line);
+                    }
+                }
+            }
             int exitCode = process.waitFor();
             if (exitCode != 0) {
-                String log = Files.exists(logFile) ? Files.readString(logFile) : "";
                 throw new IOException("子 JVM 執行失敗（method=" + methodId + ", round=" + round
-                        + ", exit=" + exitCode + "）：\n" + log);
+                        + ", exit=" + exitCode + "）：\n" + logBuffer);
             }
             Path resultFile = workerDir.resolve("worker-result.json");
             return MAPPER.readValue(resultFile.toFile(), WorkerResult.class);

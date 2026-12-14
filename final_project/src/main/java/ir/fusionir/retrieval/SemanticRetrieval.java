@@ -99,6 +99,12 @@ public final class SemanticRetrieval implements RetrievalMethod {
         return encoder == null ? 0L : encoder.truncatedCount();
     }
 
+    public void resetQueryTruncatedCount() {
+        if (encoder != null) {
+            encoder.resetTruncatedCount();
+        }
+    }
+
     @Override
     public void close() throws IOException {
         if (encoder != null) {

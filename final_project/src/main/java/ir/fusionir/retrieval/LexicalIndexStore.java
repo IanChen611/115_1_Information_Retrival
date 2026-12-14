@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +27,7 @@ import java.util.Map;
 public final class LexicalIndexStore {
 
     private static final String FINGERPRINT_FILE = "fingerprint.sha256";
+    private static final String BUILD_TIME_FILE = "build_time_nanos.txt";
     private static final List<String> INDEX_FILES = List.of(
             SearchIndexBuilder.DICTIONARY,
             SearchIndexBuilder.POSTINGS,
@@ -56,16 +58,32 @@ public final class LexicalIndexStore {
 
         boolean cacheHit = isValidCache(indexDir, fingerprint);
         long startNanos = System.nanoTime();
+        long originalBuildNanos = -1L;
         if (!cacheHit) {
-            buildIndex(corpus, options, indexDir, fingerprint);
+            originalBuildNanos = buildIndex(corpus, options, indexDir, fingerprint);
         }
+        IndexReader reader = new IndexReader(indexDir);
         long elapsedNanos = System.nanoTime() - startNanos;
 
-        IndexReader reader = new IndexReader(indexDir);
         long totalSizeBytes = totalIndexSize(indexDir);
-        String timeKey = cacheHit ? "lexical_index_load" : "lexical_index_build";
+        Map<String, Long> buildTimes = new LinkedHashMap<>();
+        if (cacheHit) {
+            buildTimes.put("lexical_index_load", elapsedNanos);
+            Path buildTimeFile = indexDir.resolve(BUILD_TIME_FILE);
+            if (Files.isRegularFile(buildTimeFile)) {
+                try {
+                    buildTimes.put("lexical_index_build",
+                            Long.parseLong(Files.readString(buildTimeFile, StandardCharsets.UTF_8).strip()));
+                } catch (NumberFormatException ignored) {
+                    // 相容舊快取
+                }
+            }
+        } else {
+            buildTimes.put("lexical_index_build", originalBuildNanos);
+        }
+
         RetrievalMethod.PreparationStats stats = new RetrievalMethod.PreparationStats(
-                Map.of(timeKey, elapsedNanos),
+                buildTimes,
                 Map.of("lexical_index", totalSizeBytes),
                 Map.of(
                         "lexical_cache_hit", Boolean.toString(cacheHit),
@@ -93,11 +111,12 @@ public final class LexicalIndexStore {
         return true;
     }
 
-    private static void buildIndex(
+    private static long buildIndex(
             List<Dataset.Document> corpus,
             TokenizerOptions options,
             Path indexDir,
             String fingerprint) throws IOException {
+        long buildStart = System.nanoTime();
         List<Dataset.Document> sorted = new ArrayList<>(corpus);
         sorted.sort(Comparator.comparing(Dataset.Document::id));
 
@@ -126,11 +145,15 @@ public final class LexicalIndexStore {
             deleteRecursively(workBlocksDir);
 
             SearchIndexBuilder.build(stagingDir, options, SearchIndexBuilder.DEFAULT_CHAMPION_SIZE);
+            long buildNanos = System.nanoTime() - buildStart;
+            Files.writeString(stagingDir.resolve(BUILD_TIME_FILE), buildNanos + System.lineSeparator(),
+                    StandardCharsets.UTF_8);
             Files.writeString(stagingDir.resolve(FINGERPRINT_FILE), fingerprint + System.lineSeparator(),
                     StandardCharsets.UTF_8);
 
             deleteRecursively(indexDir);
             Files.move(stagingDir, indexDir, StandardCopyOption.REPLACE_EXISTING);
+            return buildNanos;
         } finally {
             deleteRecursively(stagingDir);
         }

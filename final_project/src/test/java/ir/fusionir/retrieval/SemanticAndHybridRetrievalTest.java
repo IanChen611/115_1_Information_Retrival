@@ -42,14 +42,18 @@ class SemanticAndHybridRetrievalTest {
                     ranking.hits().stream().map(RetrievalMethod.Hit::documentId).toList());
             assertTrue(ranking.hits().get(0).score() > ranking.hits().get(2).score());
             assertEquals(1L, sem.queryTruncatedCount());
+            sem.resetQueryTruncatedCount();
+            assertEquals(0L, sem.queryTruncatedCount());
         }
 
-        // 第二次應命中快取，不再重新編碼語料
+        // 第二次應命中快取，不再重新編碼語料，且仍保留原本的 build 時間
         int callsBeforeSecondPrepare = encodeCalls.get();
         FakeEncoder encoder2 = new FakeEncoder(encodeCalls, 10);
         try (SemanticRetrieval sem2 = new SemanticRetrieval(cfg -> encoder2)) {
             RetrievalMethod.PreparationStats stats2 = sem2.prepare(corpus, ctx);
             assertEquals("true", stats2.metadata().get("semantic_cache_hit"));
+            assertTrue(stats2.buildTimesNanos().containsKey("semantic_embeddings_load"));
+            assertTrue(stats2.buildTimesNanos().containsKey("semantic_embeddings_build"));
             assertEquals(callsBeforeSecondPrepare, encodeCalls.get());
         }
     }
